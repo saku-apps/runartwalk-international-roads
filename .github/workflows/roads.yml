@@ -1,0 +1,41 @@
+name: Build walking roads
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [build.py, build.sh, .github/workflows/roads.yml]
+permissions:
+  contents: read
+concurrency: roads
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y osmium-tool
+      - run: bash build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: roads
+          path: out/*.roads
+          if-no-files-found: error
+          retention-days: 1
+  release:
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: roads
+          path: out
+      - run: |
+          sha256sum out/*.roads > SHA256SUMS
+          gh release create "roads-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes "© OpenStreetMap contributors, ODbL 1.0. Sources and processing in README." out/*.roads SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
