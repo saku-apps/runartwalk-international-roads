@@ -1,0 +1,100 @@
+name: Regional road updates
+on:
+  workflow_dispatch:
+    inputs:
+      region:
+        type: choice
+        options: [fr, tw, kr, dom]
+        required: true
+  schedule:
+    - cron: '23 3 3 * *'
+    - cron: '23 3 9 * *'
+    - cron: '23 3 16 * *'
+    - cron: '23 3 23 * *'
+permissions: {}
+env:
+  REGION: ${{ inputs.region || (github.event.schedule == '23 3 3 * *' && 'fr') || (github.event.schedule == '23 3 9 * *' && 'tw') || (github.event.schedule == '23 3 16 * *' && 'kr') || 'dom' }}
+concurrency:
+  group: regional-${{ inputs.region || github.event.schedule }}
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'saku-apps/runartwalk-international-roads' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 325
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.publish.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          set -eu
+          mkdir tiles
+          cp generate.sh extract.cpp tiles/
+          sudo chown -R nobody:nogroup tiles
+          cd tiles
+          sudo -u nobody env -i PATH=/usr/bin:/bin REGION="$REGION" bash generate.sh
+      - id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export TAG="tiles-$REGION-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          bash release.sh
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: overseas-signing
+    permissions:
+      contents: read
+    outputs:
+      feed: ${{ steps.sign.outputs.feed }}
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > meta.json
+          id=$(jq -r .id meta.json)
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" > files.json
+      - id: sign
+        run: node sign.mjs
+        env:
+          OVERSEAS_ROAD_KEY: ${{ secrets.OVERSEAS_ROAD_KEY }}
+  record:
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cat > encoded <<'FEED'
+          ${{ needs.sign.outputs.feed }}
+          FEED
+          base64 -d encoded > payload
+          jq -er .body payload | base64 -d > new.json
+          path="repos/$GITHUB_REPOSITORY/contents/feed/$REGION.json"
+          for attempt in 1 2 3; do
+            if gh api "$path" > current; then
+              jq -r .content current | base64 -d | jq -r .body | base64 -d > old.json
+              test "$(jq .sequence new.json)" -gt "$(jq .sequence old.json)"
+              jq -e -s '.[1].assets|length > 0' old.json new.json > /dev/null
+              jq -s -e '(.[1].assets|length) >= ((.[0].assets|length)*0.85)' old.json new.json > /dev/null
+            else
+              echo '{}' > current
+            fi
+            jq --rawfile content encoded --arg msg "Refresh $REGION road index" '{sha,content:($content|rtrimstr("\n")),message:$msg}|with_entries(select(.value != null))' current > update.json
+            if gh api --silent -X PUT "$path" --input update.json; then exit 0; fi
+            sleep 10
+          done
+          exit 1
