@@ -7,7 +7,7 @@ process(){
   local name=$1 src=$2
   echo "Processing $name: $src"
   mkdir "$name"
-  curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 25 --max-time 11700 --speed-limit 15000 --speed-time 120 --retry 2 -sS -R -o map.pbf "$src-latest.osm.pbf"
+  curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 25 --max-time 11700 --speed-limit 15000 --speed-time 120 --retry 3 --retry-all-errors --retry-delay 45 -sS -R -o map.pbf "$src-latest.osm.pbf"
   ./extract "../map.pbf" "$name" "$name" "$(date -u -r map.pbf +%F)"
   rm map.pbf
   if [[ "$name" != francetaaf && "$name" != clipperton ]];then compgen -G "out/${name}_*.roads" >/dev/null; fi
